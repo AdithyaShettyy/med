@@ -1,0 +1,13 @@
+/* App-specific styles */
+button:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+input[type="file"]::file-selector-button {
+  cursor: pointer;
+}
