@@ -27,21 +27,22 @@ import numpy as np
 import cv2
 from datetime import datetime
 
-# ====== IMPORT EXISTING MODULES ======
+from modules.image import analyze_image
+from modules.ocr import (
+    extract_ocr_text_from_image,
+    extract_ocr_text_from_pdf,
+    extract_embedded_text,
+    compare_ocr_pdf_text,
+)
+from modules.metadata import analyze_pdf_metadata, score_metadata
+from modules.pdf_structure import run_tampering_analysis, score_structure
+from modules.fusion import (
+    build_explanation,
+    compute_weighted_fusion,
+    NEUTRAL_SCORE,
+)
 
-# Image processing and model inference
-try:
-    from main import (
-        predict_with_forgery_model,
-        predict_with_comofod_model,
-        detect_handwriting_anomalies,
-        models,
-        process_image_from_pdf
-    )
-    MAIN_MODULE_AVAILABLE = True
-except ImportError:
-    MAIN_MODULE_AVAILABLE = False
-    print("⚠️  Warning: main.py module not available")
+# ====== IMPORT EXISTING MODULES ======
 
 # PDF processing
 try:
@@ -51,21 +52,14 @@ except ImportError:
     PDF_MODULE_AVAILABLE = False
     print("⚠️  Warning: pdf_processor.py module not available")
 
-# OCR
+# PDF structural tampering analysis
 try:
-    from ocr_module import extract_text_from_image
-    OCR_MODULE_AVAILABLE = True
-except ImportError:
-    OCR_MODULE_AVAILABLE = False
-    print("⚠️  Warning: ocr_module.py module not available")
+    from pdf_tampering_analyzer import analyze_pdf_tampering, TamperingThresholds
 
-# Heatmap visualization
-try:
-    from heatmap_visualization import generate_heatmap
-    HEATMAP_MODULE_AVAILABLE = True
+    PDF_TAMPERING_MODULE_AVAILABLE = True
 except ImportError:
-    HEATMAP_MODULE_AVAILABLE = False
-    print("⚠️  Warning: heatmap_visualization.py module not available")
+    PDF_TAMPERING_MODULE_AVAILABLE = False
+    print("⚠️  Warning: pdf_tampering_analyzer.py module not available")
 
 
 # ====== HELPER FUNCTIONS ======
@@ -107,6 +101,55 @@ def _safe_load_image(file_path: str) -> Optional[np.ndarray]:
         return img if img is not None else None
     except Exception:
         return None
+
+
+def _get_env_int(var_name: str, default: int) -> int:
+    """Read integer thresholds from environment safely."""
+    try:
+        return int(os.getenv(var_name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _run_pdf_structural_tampering_analysis(pdf_path: str) -> Dict[str, Any]:
+    """
+    Run PDF structural tampering analyzer with tunable thresholds.
+
+    Environment variables for tuning:
+    - MEDFORGE_OBJECT_COUNT_THRESHOLD
+    - MEDFORGE_OBJECTS_PER_PAGE_THRESHOLD
+    - MEDFORGE_FONT_THRESHOLD
+    - MEDFORGE_METADATA_DAYS_THRESHOLD
+    - MEDFORGE_PDF_TEXT_MAX_CHARS
+    """
+    fallback_result = {
+        "score": 0.0,
+        "flags": [],
+        "metadata": {
+            "creator": None,
+            "producer": None,
+            "creation_date": None,
+            "modification_date": None,
+            "object_count": None,
+            "num_pages": None,
+            "fonts": [],
+            "font_count": 0,
+            "metadata_gap_days": None,
+            "embedded_text": "",
+        },
+    }
+
+    if not PDF_TAMPERING_MODULE_AVAILABLE:
+        fallback_result["flags"] = ["tampering_module_unavailable"]
+        return fallback_result
+
+    try:
+        return run_tampering_analysis(pdf_path)
+    except Exception as e:
+        print(f"⚠️  Structural PDF tampering analysis failed: {str(e)}")
+        fallback_result["flags"] = ["tampering_analysis_error"]
+        fallback_result["metadata"]["error"] = str(e)
+        return fallback_result
 
 
 def _compute_final_score(forgery_score: Optional[float], comofod_score: Optional[float],
@@ -158,6 +201,58 @@ def _compute_final_score(forgery_score: Optional[float], comofod_score: Optional
     }
 
 
+def _aggregate_page_image_score(pages: List[Dict[str, Any]]) -> float:
+    scores: List[float] = []
+    for page in pages:
+        module_scores = page.get("module_scores") or {}
+        if isinstance(module_scores, dict) and module_scores.get("image") is not None:
+            try:
+                scores.append(float(module_scores.get("image")))
+                continue
+            except (TypeError, ValueError):
+                pass
+
+        predictions = page.get("predictions") or {}
+        if predictions.get("ensemble") is not None:
+            try:
+                scores.append(float(predictions.get("ensemble")))
+                continue
+            except (TypeError, ValueError):
+                pass
+
+        model_scores = page.get("models") or {}
+        numeric_scores = [
+            float(value)
+            for value in model_scores.values()
+            if value is not None
+        ]
+        if numeric_scores:
+            scores.append(float(np.mean(numeric_scores)))
+
+    return float(np.mean(scores)) if scores else NEUTRAL_SCORE
+
+
+def _process_scanned_page(image_path: str) -> Dict[str, Any]:
+    image_analysis = analyze_image(image_path)
+    module_scores = {
+        "image": float(image_analysis.get("image_score", NEUTRAL_SCORE)),
+        "ocr": NEUTRAL_SCORE,
+        "metadata": NEUTRAL_SCORE,
+        "structure": NEUTRAL_SCORE,
+    }
+    fusion = compute_weighted_fusion(module_scores)
+
+    return {
+        "status": fusion["status"],
+        "final_score": fusion["final_score"],
+        "confidence": fusion["confidence"],
+        "models": image_analysis.get("models", {}),
+        "anomalies": image_analysis.get("anomalies"),
+        "heatmap_path": image_analysis.get("heatmap_path"),
+        "module_scores": module_scores,
+    }
+
+
 # ====== IMAGE PROCESSING PIPELINE ======
 
 def _process_image(image_path: str) -> Dict[str, Any]:
@@ -182,10 +277,10 @@ def _process_image(image_path: str) -> Dict[str, Any]:
             "status": "error",
             "message": f"Image file not found or invalid: {image_path}"
         }
-    
+
     try:
         print(f"🖼️  Processing image: {os.path.basename(image_path)}")
-        
+
         result = {
             "file_type": "image",
             "file_name": os.path.basename(image_path),
@@ -194,107 +289,54 @@ def _process_image(image_path: str) -> Dict[str, Any]:
             "ocr_text": None,
             "heatmap_path": None,
             "anomalies": None,
-            "status": "success"
+            "status": "success",
         }
-        
-        # ====== 1. GET MODEL PREDICTIONS ======
-        print("  🤖 Running model predictions...")
-        
-        forgery_score = None
-        comofod_score = None
-        embedding_score = None
-        anomalies_data = None
-        
-        try:
-            if MAIN_MODULE_AVAILABLE:
-                forgery_score = predict_with_forgery_model(image_path)
-                result["models"]["forgery"] = float(forgery_score) if forgery_score is not None else None
-        except Exception as e:
-            print(f"    ⚠️  Forgery model error: {str(e)}")
-            result["models"]["forgery"] = None
-        
-        try:
-            if MAIN_MODULE_AVAILABLE:
-                comofod_score = predict_with_comofod_model(image_path)
-                result["models"]["comofod"] = float(comofod_score) if comofod_score is not None else None
-        except Exception as e:
-            print(f"    ⚠️  CoMoFoD model error: {str(e)}")
-            result["models"]["comofod"] = None
-        
-        try:
-            if MAIN_MODULE_AVAILABLE and models.get('embedding') is not None:
-                anomalies, embedding_score, patch_coords = detect_handwriting_anomalies(
-                    image_path,
-                    models['embedding'],
-                    patch_size=64,
-                    stride=32,
-                    threshold=0.5
-                )
-                result["models"]["embedding"] = float(embedding_score) if embedding_score is not None else None
-                
-                if anomalies:
-                    result["anomalies"] = {
-                        "count": len(anomalies),
-                        "overall_score": float(embedding_score),
-                        "regions": len(anomalies)
-                    }
-                    anomalies_data = anomalies
-                    
-        except Exception as e:
-            print(f"    ⚠️  Embedding model error: {str(e)}")
-            result["models"]["embedding"] = None
-        
-        # ====== 2. OCR TEXT EXTRACTION ======
+
+        image_analysis = analyze_image(image_path)
+        result["models"] = image_analysis.get("models", {})
+        result["anomalies"] = image_analysis.get("anomalies")
+        result["heatmap_path"] = image_analysis.get("heatmap_path")
+
         print("  📄 Extracting text (OCR)...")
-        try:
-            if OCR_MODULE_AVAILABLE:
-                ocr_result = extract_text_from_image(image_path, config_mode="medical")
-                result["ocr_text"] = ocr_result.get("text", "")
-                if result["ocr_text"]:
-                    print(f"    ✓ Extracted {len(result['ocr_text'])} characters")
-        except Exception as e:
-            print(f"    ⚠️  OCR error: {str(e)}")
-            result["ocr_text"] = None
-        
-        # ====== 3. HEATMAP GENERATION ======
-        print("  🎨 Generating heatmap...")
-        try:
-            if HEATMAP_MODULE_AVAILABLE and anomalies_data:
-                # Prepare patches for heatmap
-                heatmap_patches = [
-                    {
-                        "y": anom['coords'][0],
-                        "x": anom['coords'][1],
-                        "score": anom['combined_score']
-                    }
-                    for anom in anomalies_data
-                ]
-                
-                heatmap_result = generate_heatmap(image_path, heatmap_patches, patch_size=64, alpha=0.6)
-                
-                # Save heatmap
-                heatmap_path = image_path.replace(os.path.splitext(image_path)[1], "_heatmap.png")
-                heatmap_image = heatmap_result.get("heatmap_image")
-                if heatmap_image is not None:
-                    cv2.imwrite(heatmap_path, cv2.cvtColor(heatmap_image, cv2.COLOR_RGB2BGR))
-                    result["heatmap_path"] = heatmap_path
-                    print(f"    ✓ Heatmap saved: {heatmap_path}")
-        except Exception as e:
-            print(f"    ⚠️  Heatmap generation error: {str(e)}")
-            result["heatmap_path"] = None
-        
-        # ====== 4. COMPUTE FINAL VERDICT ======
-        print("  ⚖️  Computing final verdict...")
-        verdict = _compute_final_score(forgery_score, comofod_score, embedding_score)
-        result["status"] = verdict["status"]
-        result["final_score"] = verdict["final_score"]
-        result["confidence"] = verdict["confidence"]
-        result["verdict_votes"] = verdict["votes"]
-        result["verdict_votes_total"] = verdict["votes_total"]
-        
-        print(f"  ✅ Image processed successfully")
+        ocr_text = extract_ocr_text_from_image(image_path, config_mode="medical")
+        result["ocr_text"] = ocr_text
+
+        ocr_comparison = {
+            "ocr_text": ocr_text,
+            "pdf_text": "",
+            "mismatches": [],
+            "ocr_score": NEUTRAL_SCORE,
+            "comparison_status": "not_applicable",
+            "similarity": 0.0,
+        }
+
+        module_scores = {
+            "image": float(image_analysis.get("image_score", NEUTRAL_SCORE)),
+            "ocr": float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE)),
+            "metadata": NEUTRAL_SCORE,
+            "structure": NEUTRAL_SCORE,
+        }
+
+        fusion = compute_weighted_fusion(module_scores)
+        result["module_scores"] = module_scores
+        result["contribution"] = fusion["contribution"]
+        result["final_score"] = fusion["final_score"]
+        result["confidence"] = fusion["confidence"]
+        result["status"] = fusion["status"]
+        result["ocr_pdf_comparison"] = ocr_comparison
+        result["explanation"] = build_explanation(
+            module_scores,
+            ocr_comparison=ocr_comparison,
+            metadata_analysis=None,
+            structure_flags=None,
+            image_anomalies=result.get("anomalies"),
+        )
+        result["verdict_votes"] = None
+        result["verdict_votes_total"] = None
+
+        print("  ✅ Image processed successfully")
         return result
-        
+
     except Exception as e:
         return {
             "file_type": "image",
@@ -305,16 +347,14 @@ def _process_image(image_path: str) -> Dict[str, Any]:
 
 # ====== PDF PROCESSING PIPELINE ======
 
-def _process_scanned_pdf(pdf_path: str, pages_data: List[Dict]) -> Dict[str, Any]:
+def _process_scanned_pdf(
+    pdf_path: str,
+    pages_data: List[Dict],
+    tampering_analysis: Optional[Dict[str, Any]] = None,
+    metadata_analysis: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Aggregate results from scanned PDF pages.
-    
-    Args:
-        pdf_path: Path to PDF file
-        pages_data: List of page analysis results
-    
-    Returns:
-        Aggregated scanned PDF result
     """
     result = {
         "file_type": "pdf",
@@ -323,48 +363,64 @@ def _process_scanned_pdf(pdf_path: str, pages_data: List[Dict]) -> Dict[str, Any
         "file_path": pdf_path,
         "pages_count": len(pages_data),
         "pages": pages_data,
-        "status": "success"
+        "status": "success",
     }
-    
-    # Aggregate scores
-    all_scores = []
-    all_votes = 0
-    all_votes_total = 0
-    
+
+    if tampering_analysis is not None:
+        result["tampering_analysis"] = tampering_analysis
+
+    if metadata_analysis is not None:
+        result["metadata_analysis"] = metadata_analysis
+
+    image_score = _aggregate_page_image_score(pages_data)
+    ocr_text = extract_ocr_text_from_pdf(pdf_path, max_pages=1)
+    pdf_text = extract_embedded_text(pdf_path)
+    ocr_comparison = compare_ocr_pdf_text(ocr_text, pdf_text)
+    ocr_score = float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE))
+
+    metadata_score = score_metadata(metadata_analysis or {})
+    structure_score = score_structure(tampering_analysis or {})
+
+    module_scores = {
+        "image": image_score,
+        "ocr": ocr_score,
+        "metadata": metadata_score,
+        "structure": structure_score,
+    }
+
+    fusion = compute_weighted_fusion(module_scores)
+
+    result["module_scores"] = module_scores
+    result["contribution"] = fusion["contribution"]
+    result["final_score"] = fusion["final_score"]
+    result["confidence"] = fusion["confidence"]
+    result["status"] = fusion["status"]
+    result["ocr_text"] = ocr_text
+    result["pdf_text"] = pdf_text
+    result["ocr_pdf_comparison"] = ocr_comparison
+    result["explanation"] = build_explanation(
+        module_scores,
+        ocr_comparison=ocr_comparison,
+        metadata_analysis=metadata_analysis,
+        structure_flags=(tampering_analysis or {}).get("flags") if tampering_analysis else None,
+        image_anomalies=None,
+    )
+
+    pages_flagged = 0
     for page in pages_data:
-        if "predictions" in page and page["predictions"]:
-            preds = page["predictions"]
-            if preds.get("forgery") is not None:
-                all_scores.append(preds["forgery"])
-            if preds.get("comofod") is not None:
-                all_scores.append(preds["comofod"])
-            if preds.get("ensemble") is not None:
-                all_scores.append(preds["ensemble"])
-        
-        if "votes" in page:
-            all_votes += page["votes"].get("total_fake_votes", 0)
-        
-        if "verdict" in page:
-            if page["verdict"] == "FAKE":
-                all_votes_total += 1
-    
-    # Compute overall verdict
-    if all_scores:
-        final_score = float(np.mean(all_scores))
-        threshold = len(pages_data) / 2
-        status = "SUSPICIOUS" if all_votes_total >= threshold else "REAL"
-    else:
-        final_score = 0.5
-        status = "REAL"
-    
-    result["final_score"] = final_score
-    result["status"] = status
-    result["pages_flagged_as_suspicious"] = all_votes_total
-    
+        page_status = str(page.get("status") or page.get("verdict") or "").upper()
+        if page_status in {"SUSPICIOUS", "FAKE"}:
+            pages_flagged += 1
+    result["pages_flagged_as_suspicious"] = pages_flagged
+
     return result
 
 
-def _process_digital_pdf(pdf_path: str, pdf_data: Dict) -> Dict[str, Any]:
+def _process_digital_pdf(
+    pdf_path: str,
+    pdf_data: Dict,
+    tampering_analysis: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Process digital PDF metadata and structure.
     
@@ -378,42 +434,69 @@ def _process_digital_pdf(pdf_path: str, pdf_data: Dict) -> Dict[str, Any]:
     metadata = pdf_data.get("metadata", {})
     metadata_analysis = pdf_data.get("metadata_analysis", {})
     structure_analysis = pdf_data.get("structure_analysis", {})
-    
+
     result = {
         "file_type": "pdf",
         "pdf_type": "digital",
         "file_name": os.path.basename(pdf_path),
         "file_path": pdf_path,
         "status": "success",
+        "tampering_analysis": tampering_analysis,
         "pdf_analysis": {
             "metadata": {
                 "creator": metadata.get("creator"),
                 "producer": metadata.get("producer"),
                 "creation_date": metadata.get("creation_date"),
                 "modification_date": metadata.get("modification_date"),
-                "num_pages": metadata.get("num_pages")
+                "num_pages": metadata.get("num_pages"),
             },
             "metadata_analysis": {
                 "suspicious": metadata_analysis.get("suspicious", False),
                 "risk_level": metadata_analysis.get("risk_level", "unknown"),
-                "reasons": metadata_analysis.get("reasons", [])
+                "reasons": metadata_analysis.get("reasons", []),
             },
             "structure": {
                 "num_pages": structure_analysis.get("num_pages"),
                 "is_encrypted": structure_analysis.get("is_encrypted", False),
                 "suspicious": structure_analysis.get("suspicious", False),
-                "notes": structure_analysis.get("notes", [])
-            }
-        }
+                "notes": structure_analysis.get("notes", []),
+            },
+        },
     }
-    
-    # Determine digital PDF risk status
-    is_suspicious = (metadata_analysis.get("suspicious", False) or
-                    structure_analysis.get("suspicious", False))
-    
-    result["final_score"] = 0.8 if is_suspicious else 0.2
-    result["status"] = "SUSPICIOUS" if is_suspicious else "REAL"
-    
+
+    ocr_text = extract_ocr_text_from_pdf(pdf_path, max_pages=1)
+    pdf_text = extract_embedded_text(pdf_path)
+    ocr_comparison = compare_ocr_pdf_text(ocr_text, pdf_text)
+    ocr_score = float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE))
+
+    metadata_score = score_metadata(metadata_analysis)
+    structure_score = score_structure(tampering_analysis or {})
+
+    module_scores = {
+        "image": NEUTRAL_SCORE,
+        "ocr": ocr_score,
+        "metadata": metadata_score,
+        "structure": structure_score,
+    }
+
+    fusion = compute_weighted_fusion(module_scores)
+
+    result["module_scores"] = module_scores
+    result["contribution"] = fusion["contribution"]
+    result["final_score"] = fusion["final_score"]
+    result["confidence"] = fusion["confidence"]
+    result["status"] = fusion["status"]
+    result["ocr_text"] = ocr_text
+    result["pdf_text"] = pdf_text
+    result["ocr_pdf_comparison"] = ocr_comparison
+    result["explanation"] = build_explanation(
+        module_scores,
+        ocr_comparison=ocr_comparison,
+        metadata_analysis=metadata_analysis,
+        structure_flags=(tampering_analysis or {}).get("flags") if tampering_analysis else None,
+        image_anomalies=None,
+    )
+
     return result
 
 
@@ -443,14 +526,53 @@ def _process_pdf(pdf_path: str) -> Dict[str, Any]:
     
     try:
         print(f"📄 Processing PDF: {os.path.basename(pdf_path)}")
+
+        print("  🧬 Running structural tampering analysis...")
+        tampering_analysis = _run_pdf_structural_tampering_analysis(pdf_path)
+        print(
+            f"  ✓ Structural tampering score: "
+            f"{tampering_analysis.get('score', 0):.2f}"
+        )
         
+        _, metadata_analysis = analyze_pdf_metadata(pdf_path)
+
         # Process PDF
-        pdf_result = process_pdf(pdf_path, image_processor=process_image_from_pdf if MAIN_MODULE_AVAILABLE else None)
+        pdf_result = process_pdf(pdf_path, image_processor=_process_scanned_page)
         
         if not pdf_result.get("success"):
+            # Fallback mode: still return structural tampering analysis so UI can render.
+            fallback_flags = tampering_analysis.get("flags", [])
+            metadata_score = score_metadata(metadata_analysis or {})
+            structure_score = score_structure(tampering_analysis or {})
+            module_scores = {
+                "image": NEUTRAL_SCORE,
+                "ocr": NEUTRAL_SCORE,
+                "metadata": metadata_score,
+                "structure": structure_score,
+            }
+            fusion = compute_weighted_fusion(module_scores)
+            fallback_status = fusion["status"]
+
             return {
-                "status": "error",
-                "message": pdf_result.get("error", "Unknown PDF processing error")
+                "file_type": "pdf",
+                "pdf_type": "structural_only",
+                "file_name": os.path.basename(pdf_path),
+                "file_path": pdf_path,
+                "status": fallback_status,
+                "final_score": fusion["final_score"],
+                "confidence": fusion["confidence"],
+                "module_scores": module_scores,
+                "contribution": fusion["contribution"],
+                "explanation": build_explanation(
+                    module_scores,
+                    ocr_comparison=None,
+                    metadata_analysis=metadata_analysis,
+                    structure_flags=fallback_flags,
+                    image_anomalies=None,
+                ),
+                "tampering_analysis": tampering_analysis,
+                "pipeline_warning": "Primary PDF image/page pipeline failed; structural analysis returned.",
+                "message": pdf_result.get("error", "Unknown PDF processing error"),
             }
         
         # Route based on PDF type
@@ -458,11 +580,20 @@ def _process_pdf(pdf_path: str) -> Dict[str, Any]:
         
         if pdf_type == "scanned":
             print("  📸 Processing scanned PDF pages...")
-            return _process_scanned_pdf(pdf_path, pdf_result.get("pages", []))
+            return _process_scanned_pdf(
+                pdf_path,
+                pdf_result.get("pages", []),
+                tampering_analysis=tampering_analysis,
+                metadata_analysis=metadata_analysis,
+            )
         
         elif pdf_type == "digital":
             print("  📋 Processing digital PDF...")
-            return _process_digital_pdf(pdf_path, pdf_result)
+            return _process_digital_pdf(
+                pdf_path,
+                pdf_result,
+                tampering_analysis=tampering_analysis,
+            )
         
         else:
             return {
@@ -709,6 +840,12 @@ def print_result(result: Dict[str, Any]) -> None:
     elif file_type == "pdf":
         pdf_type = result.get("pdf_type")
         print(f"  PDF Type: {pdf_type}")
+
+        tampering = result.get("tampering_analysis", {})
+        if tampering:
+            flags = tampering.get("flags", [])
+            print(f"  Structural Tampering Score: {tampering.get('score', 0):.4f}")
+            print(f"  Structural Flags: {', '.join(flags) if flags else 'None'}")
         
         if pdf_type == "scanned":
             print(f"  Pages: {result.get('pages_count', 0)}")

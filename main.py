@@ -630,114 +630,130 @@ def predict_image(img_path):
     plt.show(block=False)
     plt.close()
 
-# Test image path (change this to your image path)
-import sys
+def _run_cli():
+    # Test image path (change this to your image path)
+    import sys
 
-print("\n" + "="*60)
-print("🔍 FORGERY DETECTION SYSTEM - DUAL MODEL ENSEMBLE")
-print("="*60)
-print(f"Active Model: {ACTIVE_MODEL.upper()}")
-print("="*60 + "\n")
+    print("\n" + "="*60)
+    print("🔍 FORGERY DETECTION SYSTEM - DUAL MODEL ENSEMBLE")
+    print("="*60)
+    print(f"Active Model: {ACTIVE_MODEL.upper()}")
+    print("="*60 + "\n")
 
-if len(sys.argv) > 1:
-    # Use file path from command line (PDF or image)
-    input_file = sys.argv[1]
-    
-    # Check if input is PDF or image
-    if is_pdf_file(input_file):
-        print(f"📄 PDF file detected: {input_file}")
-        if not PDF_PROCESSOR_AVAILABLE:
-            print("❌ PDF processor not available. Install PyMuPDF: pip install PyMuPDF")
-        else:
-            print("\n" + "="*60)
-            print("📄 PDF ANALYSIS USING FORGERY DETECTION SYSTEM")
-            print("="*60 + "\n")
-            # Process PDF
-            pdf_result = process_pdf(input_file, image_processor=process_image_from_pdf)
-            
-            # Print summary
-            print("\n" + "="*60)
-            print("📊 PDF PROCESSING SUMMARY")
-            print("="*60)
-            print(f"File: {pdf_result['file_path']}")
-            print(f"Type: {pdf_result['type']}")
-            print(f"Success: {pdf_result['success']}")
-            
-            if pdf_result['type'] == 'digital':
-                print(f"\n📋 Digital PDF Analysis Complete")
-                print(f"Risk Level: {pdf_result['metadata_analysis']['risk_level'].upper()}")
-                if pdf_result['metadata_analysis']['suspicious']:
-                    print(f"Status: ⚠️  SUSPICIOUS")
-                    for reason in pdf_result['metadata_analysis']['reasons']:
-                        print(f"  • {reason}")
-                else:
-                    print(f"Status: ✅ NORMAL")
-            
-            elif pdf_result['type'] == 'scanned':
-                print(f"\n📸 Scanned PDF Analysis Complete")
-                print(f"Pages processed: {len(pdf_result.get('pages', []))}")
-                
-                # Summarize results from each page
-                if pdf_result.get('pages'):
-                    print("\n📄 PAGE-BY-PAGE RESULTS:")
-                    for page_result in pdf_result['pages']:
-                        page_num = page_result.get('page_number', '?')
-                        print(f"\n  Page {page_num}:")
-                        
-                        if 'error' in page_result:
-                            print(f"    Status: ❌ Error")
-                            print(f"    Error: {page_result['error']}")
-                        elif 'verdict' in page_result:
-                            verdict = page_result['verdict']
-                            confidence = page_result.get('confidence', 0)
-                            print(f"    Status: {'🚨 FAKE' if verdict == 'FAKE' else '✅ REAL'}")
-                            print(f"    Confidence: {confidence:.1f}%")
-                            if 'votes' in page_result:
-                                print(f"    Votes: {page_result['votes']['total_fake_votes']}/2 models flagged as FAKE")
-            
-            if pdf_result.get('error'):
-                print(f"\n❌ Error: {pdf_result['error']}")
-            
-            print("="*60 + "\n")
-    
-    else:
-        # Process as image
-        print(f"🖼️  Image file detected: {input_file}")
-        predict_image(input_file)
-else:
-    # Auto-detect test images
-    test_images = ["test1.jpg", "test1.jpeg", "test.jpg", "test.jpeg", "image.png", "image.jpg", "test.pdf", "prescription.pdf"]
-    test_file = None
-    
-    for file in test_images:
-        if os.path.exists(file):
-            test_file = file
-            print(f"Found test file: {test_file}\n")
-            
-            if test_file.lower().endswith('.pdf'):
-                if PDF_PROCESSOR_AVAILABLE:
-                    print("="*60)
-                    print("📄 PDF ANALYSIS USING FORGERY DETECTION SYSTEM")
-                    print("="*60 + "\n")
-                    pdf_result = process_pdf(test_file, image_processor=process_image_from_pdf)
-                else:
-                    print("⚠️  PDF file found but PDF processor not available")
+    if len(sys.argv) > 1:
+        # Use file path from command line (PDF or image)
+        input_file = sys.argv[1]
+
+        # Check if input is PDF or image
+        if is_pdf_file(input_file):
+            print(f"📄 PDF file detected: {input_file}")
+            if not PDF_PROCESSOR_AVAILABLE:
+                print("❌ PDF processor not available. Install PyMuPDF: pip install PyMuPDF")
             else:
-                predict_image(test_file)
-            break
+                print("\n" + "="*60)
+                print("📄 PDF ANALYSIS USING FORGERY DETECTION SYSTEM")
+                print("="*60 + "\n")
+                # Process PDF
+                pdf_result = process_pdf(input_file, image_processor=process_image_from_pdf)
 
-    if test_file is None:
-        print("✅ Models are ready for testing!")
-        print("⚠️  No test file found in the current directory.")
-        print("\nTo test, use one of these methods:")
-        print("1. Place an image (test1.jpg, test.jpg, image.png) in the current directory")
-        print("2. Place a PDF (test.pdf, prescription.pdf) in the current directory")
-        print("3. Run: python main.py your_image.jpg")
-        print("4. Run: python main.py your_image.png")
-        print("5. Run: python main.py prescription.pdf")
-        print("\n📝 To switch models, edit ACTIVE_MODEL in main.py:")
-        print("   - 'comofod': EfficientNetB0 model (recommended, 98% accuracy)")
-        print("   - 'forgery': MobileNetV2 model")
-        print("   - 'ensemble': Average both models for robustness")
-        print("\n📦 For PDF support, ensure PyMuPDF is installed:")
-        print("   pip install PyMuPDF")
+                # Print summary
+                print("\n" + "="*60)
+                print("📊 PDF PROCESSING SUMMARY")
+                print("="*60)
+                print(f"File: {pdf_result['file_path']}")
+                print(f"Type: {pdf_result['type']}")
+                print(f"Success: {pdf_result['success']}")
+
+                if pdf_result['type'] == 'digital':
+                    print("\n📋 Digital PDF Analysis Complete")
+                    print(f"Risk Level: {pdf_result['metadata_analysis']['risk_level'].upper()}")
+                    if pdf_result['metadata_analysis']['suspicious']:
+                        print("Status: ⚠️  SUSPICIOUS")
+                        for reason in pdf_result['metadata_analysis']['reasons']:
+                            print(f"  • {reason}")
+                    else:
+                        print("Status: ✅ NORMAL")
+
+                elif pdf_result['type'] == 'scanned':
+                    print("\n📸 Scanned PDF Analysis Complete")
+                    print(f"Pages processed: {len(pdf_result.get('pages', []))}")
+
+                    # Summarize results from each page
+                    if pdf_result.get('pages'):
+                        print("\n📄 PAGE-BY-PAGE RESULTS:")
+                        for page_result in pdf_result['pages']:
+                            page_num = page_result.get('page_number', '?')
+                            print(f"\n  Page {page_num}:")
+
+                            if 'error' in page_result:
+                                print("    Status: ❌ Error")
+                                print(f"    Error: {page_result['error']}")
+                            elif 'verdict' in page_result:
+                                verdict = page_result['verdict']
+                                confidence = page_result.get('confidence', 0)
+                                status_text = '🚨 FAKE' if verdict == 'FAKE' else '✅ REAL'
+                                print(f"    Status: {status_text}")
+                                print(f"    Confidence: {confidence:.1f}%")
+                                if 'votes' in page_result:
+                                    votes = page_result['votes']['total_fake_votes']
+                                    print(f"    Votes: {votes}/2 models flagged as FAKE")
+
+                if pdf_result.get('error'):
+                    print(f"\n❌ Error: {pdf_result['error']}")
+
+                print("="*60 + "\n")
+
+        else:
+            # Process as image
+            print(f"🖼️  Image file detected: {input_file}")
+            predict_image(input_file)
+    else:
+        # Auto-detect test images
+        test_images = [
+            "test1.jpg",
+            "test1.jpeg",
+            "test.jpg",
+            "test.jpeg",
+            "image.png",
+            "image.jpg",
+            "test.pdf",
+            "prescription.pdf",
+        ]
+        test_file = None
+
+        for file in test_images:
+            if os.path.exists(file):
+                test_file = file
+                print(f"Found test file: {test_file}\n")
+
+                if test_file.lower().endswith('.pdf'):
+                    if PDF_PROCESSOR_AVAILABLE:
+                        print("="*60)
+                        print("📄 PDF ANALYSIS USING FORGERY DETECTION SYSTEM")
+                        print("="*60 + "\n")
+                        process_pdf(test_file, image_processor=process_image_from_pdf)
+                    else:
+                        print("⚠️  PDF file found but PDF processor not available")
+                else:
+                    predict_image(test_file)
+                break
+
+        if test_file is None:
+            print("✅ Models are ready for testing!")
+            print("⚠️  No test file found in the current directory.")
+            print("\nTo test, use one of these methods:")
+            print("1. Place an image (test1.jpg, test.jpg, image.png) in the current directory")
+            print("2. Place a PDF (test.pdf, prescription.pdf) in the current directory")
+            print("3. Run: python main.py your_image.jpg")
+            print("4. Run: python main.py your_image.png")
+            print("5. Run: python main.py prescription.pdf")
+            print("\nTo switch models, edit ACTIVE_MODEL in main.py:")
+            print("   - 'comofod': EfficientNetB0 model (recommended, 98% accuracy)")
+            print("   - 'forgery': MobileNetV2 model")
+            print("   - 'ensemble': Average both models for robustness")
+            print("\nFor PDF support, ensure PyMuPDF is installed:")
+            print("   pip install PyMuPDF")
+
+
+if __name__ == "__main__":
+    _run_cli()

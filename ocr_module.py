@@ -8,13 +8,14 @@ import pytesseract
 import numpy as np
 from typing import Union, Dict, Optional
 import os
+import sys
 
 # ====== TESSERACT CONFIGURATION ======
-# Configure Tesseract path for Windows systems
-try:
-    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-except:
-    pass  # Use system PATH if installation path differs
+# Configure Tesseract path for Windows systems only.
+if sys.platform == "win32":
+    windows_path = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    if os.path.exists(windows_path):
+        pytesseract.pytesseract.tesseract_cmd = windows_path
 
 # Advanced OCR Configuration Modes for Medical Documents
 OCR_CONFIG_STRUCTURED = "--oem 3 --psm 6"  # OEM=3 (neural), PSM=6 (uniform block of text)

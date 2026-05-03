@@ -1,24 +1,268 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 
+const API_BASE_URL = "http://127.0.0.1:8000";
+const ACCEPTED_INPUT = "image/*,.pdf";
+
+const SECTION_TITLES = {
+  overview: "Overview",
+  models: "Model Signals",
+  document: "Document Intelligence",
+  evidence: "Evidence",
+  explainability: "Explainability",
+  raw: "Raw Output",
+};
+
+const MODEL_LABELS = {
+  forgery: "Forgery Detector",
+  comofod: "Copy-Move Detector",
+  embedding: "Handwriting Embedding",
+};
+
+const MODULE_SCORE_LABELS = {
+  image: "Image",
+  ocr: "OCR vs PDF",
+  metadata: "Metadata",
+  structure: "Structure",
+};
+
+function normalizeToPercent(value) {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  const numeric = Number(value);
+  if (Number.isNaN(numeric)) {
+    return null;
+  }
+
+  const normalized = numeric <= 1 ? numeric * 100 : numeric;
+  return Math.max(0, Math.min(100, normalized));
+}
+
+function formatPercent(value, digits = 1) {
+  const normalized = normalizeToPercent(value);
+  if (normalized === null) {
+    return "N/A";
+  }
+  return `${normalized.toFixed(digits)}%`;
+}
+
+function formatScore(value, digits = 4) {
+  if (value === null || value === undefined) {
+    return "N/A";
+  }
+  const numeric = Number(value);
+  if (Number.isNaN(numeric)) {
+    return String(value);
+  }
+  return numeric.toFixed(digits);
+}
+
+function formatBytes(bytes) {
+  if (!bytes && bytes !== 0) {
+    return "N/A";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(2)} ${units[unitIndex]}`;
+}
+
+function toHeatmapUrl(path) {
+  if (!path) {
+    return null;
+  }
+
+  const cleanedPath = String(path).replace(/^\/+/, "");
+  return `${API_BASE_URL}/${cleanedPath}`;
+}
+
 function App() {
+  const fileInputRef = useRef(null);
+
   const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [dragActive, setDragActive] = useState(false);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [activeSection, setActiveSection] = useState("overview");
 
-  const handleFileChange = (e) => {
-    const selectedFile = e.target.files[0];
-    if (selectedFile) {
-      setFile(selectedFile);
-      setResult(null);
-      setError(null);
+  useEffect(() => {
+    if (!file || !file.type.startsWith("image/")) {
+      setPreviewUrl("");
+      return undefined;
+    }
+
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  const confidencePercent = useMemo(
+    () => normalizeToPercent(result?.confidence),
+    [result],
+  );
+  const finalScorePercent = useMemo(
+    () => normalizeToPercent(result?.final_score),
+    [result],
+  );
+
+  const resultTone = useMemo(() => {
+    if (!result?.status) {
+      return "unknown";
+    }
+    const status = String(result.status).toUpperCase();
+    if (status === "REAL") {
+      return "real";
+    }
+    if (status === "SUSPICIOUS") {
+      return "suspicious";
+    }
+    return "unknown";
+  }, [result]);
+
+  const modelEntries = useMemo(
+    () => Object.entries(result?.models || {}),
+    [result],
+  );
+
+  const moduleScoreEntries = useMemo(
+    () => Object.entries(result?.module_scores || {}),
+    [result],
+  );
+
+  const contributionEntries = useMemo(
+    () => Object.entries(result?.contribution || {}),
+    [result],
+  );
+
+  const availableSections = useMemo(() => {
+    if (!result) {
+      return ["overview"];
+    }
+
+    const sections = ["overview"];
+
+    if (modelEntries.length > 0) {
+      sections.push("models");
+    }
+
+    if (result.file_type === "image" || result.file_type === "pdf") {
+      sections.push("document");
+    }
+
+    if (
+      result.heatmap_path ||
+      result.anomalies ||
+      (Array.isArray(result.pages) && result.pages.length > 0)
+    ) {
+      sections.push("evidence");
+    }
+
+    if (
+      result.module_scores ||
+      result.explanation ||
+      result.ocr_pdf_comparison
+    ) {
+      sections.push("explainability");
+    }
+
+    sections.push("raw");
+    return sections;
+  }, [result, modelEntries.length]);
+
+  useEffect(() => {
+    if (!availableSections.includes(activeSection)) {
+      setActiveSection(availableSections[0]);
+    }
+  }, [activeSection, availableSections]);
+
+  const pipelineSteps = useMemo(
+    () => [
+      {
+        title: "Input Intake",
+        detail: file ? "File attached" : "Waiting for file",
+        state: file ? "done" : "idle",
+      },
+      {
+        title: "Model Inference",
+        detail: loading ? "Running multi-model pipeline" : "Awaiting analysis",
+        state: loading ? "active" : result ? "done" : "idle",
+      },
+      {
+        title: "Signal Fusion",
+        detail: result ? "Final vote computed" : "Pending result",
+        state: loading ? "active" : result ? "done" : "idle",
+      },
+      {
+        title: "Output Assembly",
+        detail: result ? "Sections rendered" : "No output yet",
+        state: result ? "done" : "idle",
+      },
+    ],
+    [file, loading, result],
+  );
+
+  const selectFile = (selectedFile) => {
+    if (!selectedFile) {
+      return;
+    }
+
+    setFile(selectedFile);
+    setResult(null);
+    setError(null);
+    setActiveSection("overview");
+  };
+
+  const handleFileInputChange = (event) => {
+    const selectedFile = event.target.files?.[0];
+    selectFile(selectedFile);
+  };
+
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    setDragActive(true);
+  };
+
+  const handleDragLeave = (event) => {
+    event.preventDefault();
+    setDragActive(false);
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setDragActive(false);
+
+    const selectedFile = event.dataTransfer.files?.[0];
+    selectFile(selectedFile);
+  };
+
+  const resetWorkspace = () => {
+    setFile(null);
+    setResult(null);
+    setError(null);
+    setActiveSection("overview");
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   };
 
   const handleUpload = async () => {
     if (!file) {
-      setError("Please select a file first");
+      setError("Please select an image or PDF file first.");
       return;
     }
 
@@ -29,459 +273,738 @@ function App() {
     setError(null);
 
     try {
-      const response = await fetch("http://127.0.0.1:8000/predict", {
+      const response = await fetch(`${API_BASE_URL}/predict`, {
         method: "POST",
         body: formData,
       });
 
       if (!response.ok) {
-        throw new Error(`Server error: ${response.status}`);
+        throw new Error(`Backend returned HTTP ${response.status}`);
       }
 
-      const data = await response.json();
-      
-      if (data.status === "error") {
-        throw new Error(data.message || "Backend processing error");
+      const payload = await response.json();
+
+      if (payload.status === "error") {
+        throw new Error(payload.message || "Backend processing error");
       }
-      
-      setResult(data);
-    } catch (err) {
-      setError(err.message || "Error connecting to backend");
-      console.error("Backend error:", err);
+
+      setResult(payload);
+      setActiveSection("overview");
+    } catch (uploadError) {
+      setError(uploadError.message || "Failed to connect to backend");
+      console.error("MedForge upload error", uploadError);
     } finally {
       setLoading(false);
     }
   };
 
-  // Helper function to format confidence properly
-  const getConfidenceValue = (confidence) => {
-    if (!confidence && confidence !== 0) return "N/A";
-    
-    // If confidence is already > 100, it was multiplied. Divide back
-    if (confidence > 100) {
-      return Math.round(confidence).toFixed(0);
-    }
-    
-    // If it's between 0-1, multiply by 100
-    if (confidence <= 1) {
-      return Math.round(confidence * 100).toFixed(0);
-    }
-    
-    // Otherwise it's already 0-100
-    return Math.round(confidence).toFixed(0);
-  };
+  const meterValue = confidencePercent ?? finalScorePercent ?? 0;
+  const heatmapUrl = toHeatmapUrl(result?.heatmap_path);
+  const anomalyHeatmapPercent = normalizeToPercent(result?.anomalies?.overall_score);
+  const isHeatmapZeroPercent = Boolean(heatmapUrl) && anomalyHeatmapPercent === 0;
+  const pipelineWarningText = String(result?.pipeline_warning || "");
+  const isStructuralFailureOrFallback =
+    result?.pdf_type === "structural_only" ||
+    (/structural\s+analysis/i.test(pipelineWarningText) &&
+      /fail|failed|failure/i.test(pipelineWarningText));
+  const forceSuspiciousVerdict =
+    isHeatmapZeroPercent || isStructuralFailureOrFallback;
+  const displayedStatus = forceSuspiciousVerdict
+    ? "SUSPICIOUS"
+    : result?.status || "UNKNOWN";
+  const displayedResultTone = forceSuspiciousVerdict ? "suspicious" : resultTone;
+  const tamperingAnalysis = result?.tampering_analysis;
+  const tamperingFlags = Array.isArray(tamperingAnalysis?.flags)
+    ? tamperingAnalysis.flags
+    : [];
+  const ocrComparison = result?.ocr_pdf_comparison;
 
   return (
-    <div style={styles.container}>
-      <div style={styles.header}>
-        <h1 style={styles.title}>MedForge</h1>
-        <p style={styles.subtitle}>Document Authenticity Analysis</p>
-      </div>
+    <div className="mf-app">
+      <div className="mf-backdrop-grid" />
+      <div className="mf-orb mf-orb-one" />
+      <div className="mf-orb mf-orb-two" />
+      <div className="mf-orb mf-orb-three" />
 
-      {/* Upload Section */}
-      <div style={styles.card}>
-        <h2 style={styles.cardTitle}>Upload Document</h2>
-        
-        <div style={styles.inputContainer}>
-          <label style={styles.label}>
-            <input
-              type="file"
-              onChange={handleFileChange}
-              accept="image/*,.pdf"
-              style={styles.fileInput}
-            />
-            <span style={styles.inputLabel}>
-              {file ? "✓ File selected" : "Choose file (Image or PDF)"}
-            </span>
-          </label>
-        </div>
-
-        {file && (
-          <div style={styles.fileName}>
-            <strong>Selected file:</strong> {file.name}
+      <main className="mf-shell">
+        <header className="mf-surface mf-hero">
+          <p className="mf-kicker">Forensic Intelligence Workspace</p>
+          <h1>MedForge Analysis Studio</h1>
+          <p>
+            Advanced authenticity screening for medical documents with dedicated
+            sections for upload intake, model output, OCR, PDF metadata, and
+            forensic evidence.
+          </p>
+          <div className="mf-hero-tags">
+            <span>Vision Ensemble</span>
+            <span>OCR Extraction</span>
+            <span>Digital + Scanned PDFs</span>
+            <span>Heatmap Evidence</span>
           </div>
-        )}
+        </header>
 
-        <button
-          style={{
-            ...styles.button,
-            opacity: loading ? 0.6 : 1,
-            cursor: loading ? "not-allowed" : "pointer",
-          }}
-          onClick={handleUpload}
-          disabled={loading || !file}
-        >
-          {loading ? "Analyzing..." : "Analyze Document"}
-        </button>
-
-        {error && <div style={styles.error}>{error}</div>}
-      </div>
-
-      {/* Results Section */}
-      {result && (
-        <div style={styles.resultCard}>
-          <h2 style={styles.resultTitle}>Analysis Results</h2>
-
-          {/* Status */}
-          <div style={styles.statusContainer}>
-            <div
-              style={{
-                ...styles.statusBox,
-                backgroundColor:
-                  result.status === "REAL" ? "#d4edda" : "#f8d7da",
-              }}
-            >
-              <p style={styles.statusLabel}>Status:</p>
-              <p
-                style={{
-                  ...styles.statusValue,
-                  color: result.status === "REAL" ? "#155724" : "#721c24",
-                }}
-              >
-                {result.status}
-              </p>
+        <section className="mf-layout">
+          <aside className="mf-surface mf-control-panel">
+            <div className="mf-panel-heading">
+              <h2>Input Dock</h2>
+              <p>Load a file and run the full backend pipeline.</p>
             </div>
 
-            {result.confidence !== undefined && result.confidence !== null && (
-              <div style={styles.confidenceBox}>
-                <p style={styles.statusLabel}>Confidence:</p>
-                <p style={styles.statusValue}>
-                  {getConfidenceValue(result.confidence)}%
-                </p>
+            <div
+              className={`mf-upload-zone ${dragActive ? "is-dragging" : ""}`}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="mf-hidden-input"
+                accept={ACCEPTED_INPUT}
+                onChange={handleFileInputChange}
+              />
+
+              <p className="mf-upload-lead">Drop image or PDF here</p>
+              <p className="mf-upload-subtext">
+                Or choose file manually and stream it to the MedForge API.
+              </p>
+
+              <div className="mf-upload-actions">
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-primary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Choose File
+                </button>
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-ghost"
+                  onClick={resetWorkspace}
+                  disabled={!file && !result && !error}
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {file && (
+              <div className="mf-file-card">
+                <div>
+                  <span className="mf-caption">Selected File</span>
+                  <h3>{file.name}</h3>
+                </div>
+                <div className="mf-file-metadata">
+                  <p>
+                    <span>Type</span>
+                    <strong>{file.type || "Unknown"}</strong>
+                  </p>
+                  <p>
+                    <span>Size</span>
+                    <strong>{formatBytes(file.size)}</strong>
+                  </p>
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Verdict Details */}
-          {(result.final_score !== undefined || result.verdict_votes !== undefined) && (
-            <div style={styles.verdictBox}>
-              {result.final_score !== undefined && (
-                <p style={{ margin: "5px 0" }}><strong>Final Score:</strong> {(result.final_score * 100).toFixed(2)}%</p>
-              )}
-              {result.verdict_votes !== undefined && (
-                <p style={{ margin: "5px 0" }}><strong>Verdict Votes:</strong> {result.verdict_votes}/{result.verdict_votes_total || 3}</p>
-              )}
-            </div>
-          )}
+            {previewUrl && (
+              <figure className="mf-preview-card">
+                <img src={previewUrl} alt="Selected input preview" />
+                <figcaption>Input preview</figcaption>
+              </figure>
+            )}
 
-          {/* Model Scores */}
-          {result.models && Object.keys(result.models).length > 0 && (
-            <div style={styles.section}>
-              <h3 style={styles.sectionTitle}>Model Scores</h3>
-              <div style={styles.modelsGrid}>
-                {Object.entries(result.models).map(([key, value]) => (
-                  <div key={key} style={styles.modelItem}>
-                    <span style={styles.modelKey}>{key}:</span>
-                    <span style={styles.modelValue}>
-                      {value === null || value === undefined
-                        ? "N/A"
-                        : typeof value === "number"
-                        ? value.toFixed(4)
-                        : JSON.stringify(value)}
-                    </span>
-                  </div>
+            {error && <div className="mf-alert">{error}</div>}
+
+            <button
+              type="button"
+              className={`mf-btn mf-btn-primary mf-analyze-button ${
+                loading ? "is-loading" : ""
+              }`}
+              onClick={handleUpload}
+              disabled={loading || !file}
+            >
+              {loading && <span className="mf-spinner" aria-hidden="true" />}
+              {loading ? "Running Full Analysis" : "Run Full Analysis"}
+            </button>
+
+            <div className="mf-stepper">
+              <h3>Pipeline Status</h3>
+              <div className="mf-step-list">
+                {pipelineSteps.map((step) => (
+                  <article key={step.title} className={`mf-step ${step.state}`}>
+                    <span className="mf-step-dot" aria-hidden="true" />
+                    <div>
+                      <p className="mf-step-title">{step.title}</p>
+                      <p className="mf-step-detail">{step.detail}</p>
+                    </div>
+                  </article>
                 ))}
               </div>
             </div>
-          )}
 
-          {/* OCR Text */}
-          {result.ocr_text && (
-            <div style={styles.section}>
-              <h3 style={styles.sectionTitle}>Extracted Text (OCR)</h3>
-              <div style={styles.textBox}>
-                {typeof result.ocr_text === "string"
-                  ? result.ocr_text
-                      .split("\n")
-                      .map((line, idx) => (
-                        line.trim() && <div key={idx}>{line}</div>
-                      ))
-                  : JSON.stringify(result.ocr_text)}
-              </div>
-              <p style={styles.textNote}>Note: OCR text extraction may contain formatting variations depending on document quality</p>
+            <div className="mf-supported">
+              <h3>Supported Inputs</h3>
+              <p>Images: JPG, JPEG, PNG, BMP, TIFF</p>
+              <p>Documents: Digital PDF and scanned PDF</p>
             </div>
-          )}
+          </aside>
 
-          {/* Heatmap */}
-          {result.heatmap_path ? (
-            <div style={styles.section}>
-              <h3 style={styles.sectionTitle}>Heatmap Visualization</h3>
-              <div style={styles.imageContainer}>
-                <img
-                  src={`http://127.0.0.1:8000/${result.heatmap_path}`}
-                  alt="Analysis heatmap"
-                  style={styles.image}
-                  onError={(e) => {
-                    e.target.style.display = "none";
-                    e.target.parentElement.innerHTML +=
-                      '<p style="color: #999; margin: 10px 0;">Heatmap image unavailable</p>';
-                  }}
-                  onLoad={(e) => {
-                    console.log("Heatmap loaded successfully:", result.heatmap_path);
-                  }}
-                />
+          <section className="mf-surface mf-results-panel">
+            {!result ? (
+              <div className="mf-empty-state">
+                <h2>Output Sections Ready</h2>
+                <p>
+                  Upload a file to unlock dedicated result sections for model
+                  signals, document intelligence, evidence, and raw response.
+                </p>
+                <div className="mf-empty-grid">
+                  <article>
+                    <h3>Overview</h3>
+                    <p>Final verdict, confidence meter, and voting summary.</p>
+                  </article>
+                  <article>
+                    <h3>Model Signals</h3>
+                    <p>Forgery, CoMoFoD, and embedding score cards.</p>
+                  </article>
+                  <article>
+                    <h3>Document Intelligence</h3>
+                    <p>OCR blocks or PDF metadata and page-level insights.</p>
+                  </article>
+                  <article>
+                    <h3>Evidence</h3>
+                    <p>Heatmap visuals and anomaly summaries.</p>
+                  </article>
+                </div>
               </div>
-            </div>
-          ) : (
-            <div style={styles.section}>
-              <h3 style={styles.sectionTitle}>Anomaly Detection</h3>
-              <div style={styles.infoBox}>
-                {result.anomalies ? (
-                  <>
-                    <p><strong>Anomalies Found:</strong> {result.anomalies.count}</p>
-                    <p><strong>Score:</strong> {(result.anomalies.overall_score * 100).toFixed(2)}%</p>
-                    <p><strong>Regions:</strong> {result.anomalies.regions}</p>
-                  </>
-                ) : (
-                  <p>✅ No anomalies detected - Document appears authentic</p>
+            ) : (
+              <>
+                <div className={`mf-verdict-banner ${displayedResultTone}`}>
+                  <div>
+                    <p className="mf-overline">Primary Verdict</p>
+                    <h2>{displayedStatus}</h2>
+                    <p className="mf-verdict-description">
+                      {displayedResultTone === "real"
+                        ? "Signals indicate low forgery likelihood for this input."
+                        : displayedResultTone === "suspicious"
+                        ? "Multiple indicators flagged potential manipulation."
+                        : "Verdict information is incomplete."}
+                    </p>
+                  </div>
+
+                  <div
+                    className="mf-meter"
+                    style={{ "--meter-value": `${meterValue}%` }}
+                    aria-label="Confidence meter"
+                  >
+                    <div className="mf-meter-inner">
+                      <strong>{meterValue.toFixed(0)}%</strong>
+                      <span>confidence</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mf-metric-grid">
+                  <article>
+                    <span>Final Score</span>
+                    <strong>{formatPercent(result.final_score, 2)}</strong>
+                  </article>
+                  <article>
+                    <span>Confidence</span>
+                    <strong>{formatPercent(result.confidence, 1)}</strong>
+                  </article>
+                  <article>
+                    <span>Votes</span>
+                    <strong>
+                      {result.verdict_votes ?? "N/A"}/
+                      {result.verdict_votes_total ?? "N/A"}
+                    </strong>
+                  </article>
+                  <article>
+                    <span>Input Type</span>
+                    <strong>{(result.file_type || "unknown").toUpperCase()}</strong>
+                  </article>
+                  {result.file_type === "pdf" && (
+                    <article>
+                      <span>PDF Tampering</span>
+                      <strong>{formatPercent(tamperingAnalysis?.score, 1)}</strong>
+                    </article>
+                  )}
+                </div>
+
+                <nav className="mf-section-tabs" aria-label="Result sections">
+                  {availableSections.map((section) => (
+                    <button
+                      key={section}
+                      type="button"
+                      className={
+                        activeSection === section ? "is-active" : ""
+                      }
+                      onClick={() => setActiveSection(section)}
+                    >
+                      {SECTION_TITLES[section]}
+                    </button>
+                  ))}
+                </nav>
+
+                {activeSection === "overview" && (
+                  <section className="mf-section">
+                    <h3>Overview</h3>
+                    {result.pipeline_warning && (
+                      <p className="mf-warning" role="status">
+                        {result.pipeline_warning}
+                      </p>
+                    )}
+                    <div className="mf-overview-grid">
+                      <article>
+                        <span>File Name</span>
+                        <strong>{result.file_name || file?.name || "N/A"}</strong>
+                      </article>
+                      <article>
+                        <span>PDF Type</span>
+                        <strong>{result.pdf_type || "Not PDF"}</strong>
+                      </article>
+                      <article>
+                        <span>Pages Count</span>
+                        <strong>{result.pages_count ?? "N/A"}</strong>
+                      </article>
+                      <article>
+                        <span>Suspicious Pages</span>
+                        <strong>
+                          {result.pages_flagged_as_suspicious ?? "N/A"}
+                        </strong>
+                      </article>
+                    </div>
+                  </section>
                 )}
-              </div>
-            </div>
-          )}
 
-          {/* New Analysis Button */}
-          <button
-            style={{
-              ...styles.button,
-              marginTop: "20px",
-              backgroundColor: "#6c757d",
-            }}
-            onClick={() => {
-              setFile(null);
-              setResult(null);
-              setError(null);
-            }}
-          >
-            Analyze Another Document
-          </button>
-        </div>
-      )}
+                {activeSection === "models" && (
+                  <section className="mf-section">
+                    <h3>Model Signals</h3>
+                    {modelEntries.length === 0 ? (
+                      <p className="mf-muted">No model output available for this input.</p>
+                    ) : (
+                      <div className="mf-model-grid">
+                        {modelEntries.map(([modelKey, modelValue], index) => {
+                          const scorePercent = normalizeToPercent(modelValue) ?? 0;
+                          return (
+                            <article
+                              key={modelKey}
+                              className="mf-model-card"
+                              style={{ animationDelay: `${index * 80}ms` }}
+                            >
+                              <div className="mf-model-head">
+                                <span>{MODEL_LABELS[modelKey] || modelKey}</span>
+                                <strong>{formatScore(modelValue)}</strong>
+                              </div>
+                              <div className="mf-progress-track" aria-hidden="true">
+                                <span style={{ width: `${scorePercent}%` }} />
+                              </div>
+                              <p>{formatPercent(modelValue, 1)} suspicious score</p>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {activeSection === "document" && (
+                  <section className="mf-section">
+                    <h3>Document Intelligence</h3>
+
+                    {result.file_type === "pdf" && (
+                      <article className="mf-block">
+                        <h4>Structural Tampering Analysis</h4>
+                        <div className="mf-anomaly-grid">
+                          <p>
+                            <span>Tampering score</span>
+                            <strong>{formatPercent(tamperingAnalysis?.score, 1)}</strong>
+                          </p>
+                          <p>
+                            <span>Flags found</span>
+                            <strong>{tamperingFlags.length}</strong>
+                          </p>
+                          <p>
+                            <span>Object count</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.object_count ?? "N/A"}
+                            </strong>
+                          </p>
+                          <p>
+                            <span>Font count</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.font_count ?? "N/A"}
+                            </strong>
+                          </p>
+                        </div>
+
+                        <div className="mf-chip-row" style={{ marginTop: "0.65rem" }}>
+                          {tamperingFlags.length > 0 ? (
+                            tamperingFlags.map((flag) => (
+                              <span className="mf-chip" key={flag}>
+                                {flag}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="mf-chip">No structural anomalies flagged</span>
+                          )}
+                        </div>
+
+                        <div className="mf-overview-grid" style={{ marginTop: "0.65rem" }}>
+                          <article>
+                            <span>Creator</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.creator || "Unknown"}
+                            </strong>
+                          </article>
+                          <article>
+                            <span>Producer</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.producer || "Unknown"}
+                            </strong>
+                          </article>
+                          <article>
+                            <span>Creation Date</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.creation_date || "Unknown"}
+                            </strong>
+                          </article>
+                          <article>
+                            <span>Modification Date</span>
+                            <strong>
+                              {tamperingAnalysis?.metadata?.modification_date ||
+                                "Unknown"}
+                            </strong>
+                          </article>
+                        </div>
+
+                        <div style={{ marginTop: "0.65rem" }}>
+                          <h4 style={{ marginBottom: "0.45rem" }}>Embedded Text (Preview)</h4>
+                          {tamperingAnalysis?.metadata?.embedded_text ? (
+                            <pre className="mf-ocr-box">
+                              {tamperingAnalysis.metadata.embedded_text}
+                            </pre>
+                          ) : (
+                            <p className="mf-muted">No embedded text extracted.</p>
+                          )}
+                        </div>
+                      </article>
+                    )}
+
+                    {result.file_type === "image" && (
+                      <div className="mf-stack">
+                        <article className="mf-block">
+                          <h4>OCR Extraction</h4>
+                          {result.ocr_text ? (
+                            <pre className="mf-ocr-box">{result.ocr_text}</pre>
+                          ) : (
+                            <p className="mf-muted">
+                              No OCR content extracted from this image.
+                            </p>
+                          )}
+                        </article>
+
+                        <article className="mf-block">
+                          <h4>Anomaly Summary</h4>
+                          {result.anomalies ? (
+                            <div className="mf-anomaly-grid">
+                              <p>
+                                <span>Regions flagged</span>
+                                <strong>{result.anomalies.count}</strong>
+                              </p>
+                              <p>
+                                <span>Overall anomaly</span>
+                                <strong>
+                                  {formatPercent(result.anomalies.overall_score, 1)}
+                                </strong>
+                              </p>
+                              <p>
+                                <span>Regions tracked</span>
+                                <strong>{result.anomalies.regions}</strong>
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="mf-muted">No handwriting anomalies detected.</p>
+                          )}
+                        </article>
+                      </div>
+                    )}
+
+                    {result.file_type === "pdf" && result.pdf_type === "digital" && (
+                      <div className="mf-stack">
+                        <article className="mf-block">
+                          <h4>Metadata Signals</h4>
+                          <div className="mf-overview-grid">
+                            <article>
+                              <span>Creator</span>
+                              <strong>
+                                {result.pdf_analysis?.metadata?.creator || "Unknown"}
+                              </strong>
+                            </article>
+                            <article>
+                              <span>Producer</span>
+                              <strong>
+                                {result.pdf_analysis?.metadata?.producer || "Unknown"}
+                              </strong>
+                            </article>
+                            <article>
+                              <span>Creation Date</span>
+                              <strong>
+                                {result.pdf_analysis?.metadata?.creation_date || "Unknown"}
+                              </strong>
+                            </article>
+                            <article>
+                              <span>Modification Date</span>
+                              <strong>
+                                {result.pdf_analysis?.metadata?.modification_date ||
+                                  "Unknown"}
+                              </strong>
+                            </article>
+                          </div>
+                        </article>
+
+                        <article className="mf-block">
+                          <h4>Risk Notes</h4>
+                          <div className="mf-chip-row">
+                            <span className="mf-chip">
+                              Risk level: {
+                                result.pdf_analysis?.metadata_analysis?.risk_level ||
+                                "unknown"
+                              }
+                            </span>
+                            <span className="mf-chip">
+                              Encrypted: {result.pdf_analysis?.structure?.is_encrypted
+                                ? "yes"
+                                : "no"}
+                            </span>
+                          </div>
+                          <ul className="mf-note-list">
+                            {(result.pdf_analysis?.metadata_analysis?.reasons || []).map(
+                              (reason, index) => (
+                                <li key={`${reason}-${index}`}>{reason}</li>
+                              ),
+                            )}
+                            {(result.pdf_analysis?.structure?.notes || []).map(
+                              (note, index) => (
+                                <li key={`${note}-${index}`}>{note}</li>
+                              ),
+                            )}
+                          </ul>
+                        </article>
+                      </div>
+                    )}
+
+                    {result.file_type === "pdf" && result.pdf_type === "scanned" && (
+                      <div className="mf-stack">
+                        <article className="mf-block">
+                          <h4>Page-Level Intelligence</h4>
+                          {Array.isArray(result.pages) && result.pages.length > 0 ? (
+                            <div className="mf-page-list">
+                              {result.pages.map((page, index) => {
+                                const pageScore = normalizeToPercent(
+                                  page.final_score ??
+                                    page.confidence ??
+                                    page.predictions?.ensemble,
+                                );
+
+                                return (
+                                  <article key={`page-${index}`} className="mf-page-card">
+                                    <header>
+                                      <strong>
+                                        Page {page.page_number || index + 1}
+                                      </strong>
+                                      <span>{page.status || page.verdict || "processed"}</span>
+                                    </header>
+                                    <p>
+                                      Score: {pageScore === null
+                                        ? "N/A"
+                                        : `${pageScore.toFixed(1)}%`}
+                                    </p>
+                                    {page.error && <p>Error: {page.error}</p>}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="mf-muted">
+                              Page-level details are unavailable in this response.
+                            </p>
+                          )}
+                        </article>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {activeSection === "evidence" && (
+                  <section className="mf-section">
+                    <h3>Evidence</h3>
+
+                    {heatmapUrl ? (
+                      <article className="mf-block">
+                        <h4>Heatmap Visualization</h4>
+                        <div className="mf-heatmap-frame">
+                          <img
+                            src={heatmapUrl}
+                            alt="Forgery heatmap"
+                            onError={(event) => {
+                              event.currentTarget.style.display = "none";
+                            }}
+                          />
+                        </div>
+                      </article>
+                    ) : (
+                      <article className="mf-block">
+                        <h4>Heatmap Visualization</h4>
+                        <p className="mf-muted">
+                          No heatmap image is available for this output.
+                        </p>
+                      </article>
+                    )}
+
+                    <article className="mf-block">
+                      <h4>Anomaly Evidence</h4>
+                      {result.anomalies ? (
+                        <div className="mf-anomaly-grid">
+                          <p>
+                            <span>Count</span>
+                            <strong>{result.anomalies.count}</strong>
+                          </p>
+                          <p>
+                            <span>Score</span>
+                            <strong>
+                              {formatPercent(result.anomalies.overall_score, 1)}
+                            </strong>
+                          </p>
+                          <p>
+                            <span>Regions</span>
+                            <strong>{result.anomalies.regions}</strong>
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="mf-muted">
+                          No anomaly payload provided in backend response.
+                        </p>
+                      )}
+                    </article>
+                  </section>
+                )}
+
+                {activeSection === "explainability" && (
+                  <section className="mf-section">
+                    <h3>Explainability</h3>
+
+                    <div className="mf-stack">
+                      <article className="mf-block">
+                        <h4>Module-wise Scores</h4>
+                        {moduleScoreEntries.length === 0 ? (
+                          <p className="mf-muted">No module scores available.</p>
+                        ) : (
+                          <div className="mf-model-grid">
+                            {moduleScoreEntries.map(([key, value], index) => {
+                              const scorePercent = normalizeToPercent(value) ?? 0;
+                              return (
+                                <article
+                                  key={key}
+                                  className="mf-model-card"
+                                  style={{ animationDelay: `${index * 60}ms` }}
+                                >
+                                  <div className="mf-model-head">
+                                    <span>{MODULE_SCORE_LABELS[key] || key}</span>
+                                    <strong>{formatScore(value)}</strong>
+                                  </div>
+                                  <div className="mf-progress-track" aria-hidden="true">
+                                    <span style={{ width: `${scorePercent}%` }} />
+                                  </div>
+                                  <p>{formatPercent(value, 1)} suspicious score</p>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </article>
+
+                      <article className="mf-block">
+                        <h4>Contribution Summary</h4>
+                        {contributionEntries.length === 0 ? (
+                          <p className="mf-muted">No contribution data available.</p>
+                        ) : (
+                          <div className="mf-chip-row">
+                            {contributionEntries.map(([key, value]) => (
+                              <span className="mf-chip" key={key}>
+                                {MODULE_SCORE_LABELS[key] || key}: {value}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </article>
+
+                      <article className="mf-block">
+                        <h4>Explanation Engine</h4>
+                        {Array.isArray(result.explanation) &&
+                        result.explanation.length > 0 ? (
+                          <ul className="mf-note-list">
+                            {result.explanation.map((item, index) => (
+                              <li key={`ex-${index}`}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mf-muted">No explanation available.</p>
+                        )}
+                      </article>
+
+                      <article className="mf-block">
+                        <h4>OCR vs PDF Text</h4>
+                        <div className="mf-compare-grid">
+                          <div>
+                            <span className="mf-caption">OCR Text</span>
+                            <pre className="mf-ocr-box">
+                              {ocrComparison?.ocr_text || "No OCR text"}
+                            </pre>
+                          </div>
+                          <div>
+                            <span className="mf-caption">Embedded PDF Text</span>
+                            <pre className="mf-ocr-box">
+                              {ocrComparison?.pdf_text || "No embedded text"}
+                            </pre>
+                          </div>
+                        </div>
+                      </article>
+
+                      <article className="mf-block">
+                        <h4>Mismatch Highlights</h4>
+                        {ocrComparison?.mismatches &&
+                        ocrComparison.mismatches.length > 0 ? (
+                          <div className="mf-mismatch-list">
+                            {ocrComparison.mismatches.map((item, index) => (
+                              <div key={`mm-${index}`} className="mf-mismatch-card">
+                                <span>PDF: {item.pdf || "(empty)"}</span>
+                                <span>OCR: {item.ocr || "(empty)"}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="mf-muted">No mismatches detected.</p>
+                        )}
+                      </article>
+                    </div>
+                  </section>
+                )}
+
+                {activeSection === "raw" && (
+                  <section className="mf-section">
+                    <h3>Raw API Output</h3>
+                    <pre className="mf-raw-json">{JSON.stringify(result, null, 2)}</pre>
+                  </section>
+                )}
+              </>
+            )}
+          </section>
+        </section>
+      </main>
     </div>
   );
 }
-
-const styles = {
-  container: {
-    minHeight: "100vh",
-    padding: "20px",
-    fontFamily:
-      "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
-    backgroundColor: "#f5f7fa",
-  },
-  header: {
-    textAlign: "center",
-    marginBottom: "40px",
-  },
-  title: {
-    fontSize: "36px",
-    fontWeight: "700",
-    color: "#1a3a52",
-    margin: "0 0 8px 0",
-  },
-  subtitle: {
-    fontSize: "14px",
-    color: "#7a8a99",
-    margin: "0",
-  },
-  card: {
-    background: "#fff",
-    padding: "30px",
-    borderRadius: "8px",
-    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.12)",
-    maxWidth: "500px",
-    margin: "0 auto 30px",
-  },
-  cardTitle: {
-    fontSize: "18px",
-    fontWeight: "600",
-    color: "#1a3a52",
-    marginTop: "0",
-    marginBottom: "20px",
-  },
-  inputContainer: {
-    marginBottom: "20px",
-  },
-  label: {
-    display: "block",
-    cursor: "pointer",
-  },
-  fileInput: {
-    display: "none",
-  },
-  inputLabel: {
-    display: "block",
-    padding: "12px",
-    border: "2px solid #e1e8ed",
-    borderRadius: "6px",
-    textAlign: "center",
-    color: "#7a8a99",
-    fontSize: "14px",
-    transition: "all 0.3s ease",
-  },
-  fileName: {
-    fontSize: "13px",
-    color: "#28a745",
-    marginBottom: "15px",
-    padding: "10px",
-    backgroundColor: "#f0f9f5",
-    borderRadius: "4px",
-  },
-  button: {
-    width: "100%",
-    padding: "12px",
-    border: "none",
-    backgroundColor: "#007bff",
-    color: "white",
-    borderRadius: "6px",
-    fontSize: "14px",
-    fontWeight: "600",
-    cursor: "pointer",
-    transition: "background-color 0.3s ease",
-  },
-  error: {
-    marginTop: "12px",
-    padding: "12px",
-    backgroundColor: "#fff3cd",
-    color: "#856404",
-    borderRadius: "4px",
-    fontSize: "13px",
-    border: "1px solid #ffc107",
-  },
-  resultCard: {
-    background: "#fff",
-    padding: "30px",
-    borderRadius: "8px",
-    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.12)",
-    maxWidth: "700px",
-    margin: "0 auto",
-  },
-  resultTitle: {
-    fontSize: "22px",
-    fontWeight: "600",
-    color: "#1a3a52",
-    marginTop: "0",
-    marginBottom: "25px",
-    borderBottom: "2px solid #e1e8ed",
-    paddingBottom: "12px",
-  },
-  statusContainer: {
-    display: "flex",
-    gap: "15px",
-    marginBottom: "25px",
-    flexWrap: "wrap",
-  },
-  statusBox: {
-    flex: "1",
-    minWidth: "150px",
-    padding: "15px",
-    borderRadius: "6px",
-    textAlign: "center",
-  },
-  confidenceBox: {
-    flex: "1",
-    minWidth: "150px",
-    padding: "15px",
-    backgroundColor: "#e7f3ff",
-    borderRadius: "6px",
-    textAlign: "center",
-  },
-  verdictBox: {
-    backgroundColor: "#f0f4f8",
-    padding: "12px 15px",
-    borderRadius: "6px",
-    fontSize: "13px",
-    color: "#1a3a52",
-    marginBottom: "20px",
-    border: "1px solid #d0dce5",
-  },
-  statusLabel: {
-    margin: "0 0 5px 0",
-    fontSize: "12px",
-    fontWeight: "600",
-    color: "#666",
-    textTransform: "uppercase",
-    letterSpacing: "0.5px",
-  },
-  statusValue: {
-    margin: "0",
-    fontSize: "24px",
-    fontWeight: "700",
-  },
-  section: {
-    marginBottom: "25px",
-  },
-  sectionTitle: {
-    fontSize: "14px",
-    fontWeight: "600",
-    color: "#1a3a52",
-    marginTop: "0",
-    marginBottom: "12px",
-    textTransform: "uppercase",
-    letterSpacing: "0.5px",
-  },
-  modelsGrid: {
-    backgroundColor: "#f9fafb",
-    padding: "12px",
-    borderRadius: "6px",
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-    gap: "12px",
-  },
-  modelItem: {
-    display: "flex",
-    justifyContent: "space-between",
-    padding: "8px",
-    fontSize: "13px",
-    borderBottom: "1px solid #e1e8ed",
-  },
-  modelKey: {
-    fontWeight: "600",
-    color: "#1a3a52",
-  },
-  modelValue: {
-    color: "#7a8a99",
-    fontFamily: "monospace",
-  },
-  textBox: {
-    backgroundColor: "#f9fafb",
-    padding: "15px",
-    borderRadius: "6px",
-    fontSize: "13px",
-    lineHeight: "1.6",
-    color: "#333",
-    maxHeight: "200px",
-    overflowY: "auto",
-    border: "1px solid #e1e8ed",
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-    fontFamily: "monospace",
-  },
-  textNote: {
-    fontSize: "12px",
-    color: "#999",
-    marginTop: "8px",
-    fontStyle: "italic",
-  },
-  imageContainer: {
-    backgroundColor: "#f9fafb",
-    padding: "12px",
-    borderRadius: "6px",
-    textAlign: "center",
-  },
-  infoBox: {
-    backgroundColor: "#e8f5e9",
-    padding: "15px",
-    borderRadius: "6px",
-    border: "1px solid #4caf50",
-    fontSize: "14px",
-    lineHeight: "1.8",
-    color: "#2e7d32",
-  },
-  image: {
-    maxWidth: "100%",
-    borderRadius: "4px",
-    maxHeight: "400px",
-  },
-};
 
 export default App;
