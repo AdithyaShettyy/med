@@ -4,13 +4,13 @@ from typing import Dict, Iterable, List, Optional
 
 FUSION_WEIGHTS = {
     "image": 0.3,
-    "ocr": 0.4,
-    "metadata": 0.2,
-    "structure": 0.1,
+    "ocr": 0.2,
+    "metadata": 0.35,
+    "structure": 0.15,
 }
 
 NEUTRAL_SCORE = 0.5
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = 0.43
 
 
 def _safe_float(value: Optional[float], default: float) -> float:
@@ -54,6 +54,7 @@ def compute_weighted_fusion(
     module_scores: Dict[str, Optional[float]],
     weights: Dict[str, float] = FUSION_WEIGHTS,
     threshold: float = DEFAULT_THRESHOLD,
+    hard_flags: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, object]:
     normalized_scores = normalize_module_scores(module_scores, weights)
     contributions = {
@@ -66,7 +67,18 @@ def compute_weighted_fusion(
         for key, value in contributions.items()
     }
     final_score = total_contribution
-    status = "SUSPICIOUS" if final_score >= threshold else "REAL"
+    hard_override = False
+    hard_reasons: List[str] = []
+    if hard_flags:
+        if hard_flags.get("metadata_suspicious"):
+            hard_override = True
+            hard_reasons.append("metadata_suspicious")
+
+    if hard_override:
+        final_score = max(float(final_score), float(threshold))
+        status = "SUSPICIOUS"
+    else:
+        status = "SUSPICIOUS" if final_score >= threshold else "REAL"
 
     return {
         "final_score": float(final_score),
@@ -76,6 +88,8 @@ def compute_weighted_fusion(
         "normalized_scores": normalized_scores,
         "contribution": contribution_labels,
         "contribution_values": contributions,
+        "hard_override": hard_override,
+        "hard_override_reasons": hard_reasons,
     }
 
 
@@ -93,7 +107,14 @@ def build_explanation(
     if ocr_comparison:
         mismatches = ocr_comparison.get("mismatches") or []
         comparison_status = ocr_comparison.get("comparison_status")
-        if mismatches:
+        mismatch_score = _safe_float(ocr_comparison.get("mismatch_score"), 0.0)
+        has_numeric_mismatch = any(
+            mismatch.get("type") == "numeric_mismatch" for mismatch in mismatches
+        )
+
+        if mismatch_score >= 0.65 or has_numeric_mismatch:
+            explanation.append("CRITICAL: OCR mismatch detected in numeric values.")
+        elif mismatches:
             explanation.append("OCR mismatch detected between scanned and embedded text.")
         elif comparison_status == "not_comparable":
             explanation.append("OCR comparison skipped due to missing embedded text.")

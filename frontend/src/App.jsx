@@ -26,6 +26,9 @@ const MODULE_SCORE_LABELS = {
   structure: "Structure",
 };
 
+const TOKEN_REGEX = /\d+\.\d+|\d+|[a-z]+/gi;
+const MAX_TOKEN_PREVIEW = 400;
+
 function normalizeToPercent(value) {
   if (value === null || value === undefined) {
     return null;
@@ -74,6 +77,51 @@ function formatBytes(bytes) {
     unitIndex += 1;
   }
   return `${value.toFixed(2)} ${units[unitIndex]}`;
+}
+
+function normalizeText(value) {
+  if (!value) {
+    return "";
+  }
+  return String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s.]/g, " ")
+    .replace(/(?<!\d)\.(?!\d)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeNormalizedText(value) {
+  const normalized = normalizeText(value);
+  if (!normalized) {
+    return [];
+  }
+  return normalized.match(TOKEN_REGEX) || [];
+}
+
+function buildMismatchFlags(spans, side, length) {
+  const flags = new Array(length).fill(null);
+  if (!Array.isArray(spans)) {
+    return flags;
+  }
+
+  spans.forEach((span) => {
+    if (!span) {
+      return;
+    }
+    const start = Number(side === "pdf" ? span.pdf_start : span.ocr_start);
+    const end = Number(side === "pdf" ? span.pdf_end : span.ocr_end);
+    if (Number.isNaN(start) || Number.isNaN(end)) {
+      return;
+    }
+    for (let index = start; index < end && index < length; index += 1) {
+      if (index >= 0) {
+        flags[index] = span.type || "word_mismatch";
+      }
+    }
+  });
+
+  return flags;
 }
 
 function toHeatmapUrl(path) {
@@ -148,6 +196,16 @@ function App() {
     [result],
   );
 
+  const explanationList = useMemo(() => {
+    if (Array.isArray(result?.explanations) && result.explanations.length > 0) {
+      return result.explanations;
+    }
+    if (Array.isArray(result?.explanation)) {
+      return result.explanation;
+    }
+    return [];
+  }, [result]);
+
   const availableSections = useMemo(() => {
     if (!result) {
       return ["overview"];
@@ -174,6 +232,7 @@ function App() {
     if (
       result.module_scores ||
       result.explanation ||
+      result.explanations ||
       result.ocr_pdf_comparison
     ) {
       sections.push("explainability");
@@ -318,6 +377,60 @@ function App() {
     ? tamperingAnalysis.flags
     : [];
   const ocrComparison = result?.ocr_pdf_comparison;
+  const mismatchScorePercent = useMemo(
+    () => normalizeToPercent(ocrComparison?.mismatch_score ?? result?.mismatch_score),
+    [ocrComparison, result],
+  );
+  const mismatchSpans = useMemo(
+    () => (Array.isArray(ocrComparison?.mismatch_spans)
+      ? ocrComparison.mismatch_spans
+      : []),
+    [ocrComparison],
+  );
+  const pdfTokens = useMemo(() => {
+    if (Array.isArray(ocrComparison?.pdf_tokens) && ocrComparison.pdf_tokens.length) {
+      return ocrComparison.pdf_tokens;
+    }
+    return tokenizeNormalizedText(ocrComparison?.normalized_pdf_text || "");
+  }, [ocrComparison]);
+  const ocrTokens = useMemo(() => {
+    if (Array.isArray(ocrComparison?.ocr_tokens) && ocrComparison.ocr_tokens.length) {
+      return ocrComparison.ocr_tokens;
+    }
+    return tokenizeNormalizedText(ocrComparison?.normalized_ocr_text || "");
+  }, [ocrComparison]);
+
+  const renderTokenStream = (tokens, side) => {
+    if (!Array.isArray(tokens) || tokens.length === 0) {
+      return <p className="mf-muted">No tokens available.</p>;
+    }
+
+    const previewTokens = tokens.slice(0, MAX_TOKEN_PREVIEW);
+    const flags = buildMismatchFlags(mismatchSpans, side, previewTokens.length);
+
+    return (
+      <>
+        <div className="mf-token-stream">
+          {previewTokens.map((token, index) => {
+            const tokenType = flags[index];
+            const className = tokenType
+              ? `mf-token mf-token-${tokenType}`
+              : "mf-token";
+            return (
+              <span key={`${side}-${index}`} className={className}>
+                {token}
+              </span>
+            );
+          })}
+        </div>
+        {tokens.length > MAX_TOKEN_PREVIEW && (
+          <p className="mf-muted mf-token-limit">
+            Showing first {MAX_TOKEN_PREVIEW} tokens.
+          </p>
+        )}
+      </>
+    );
+  };
 
   return (
     <div className="mf-app">
@@ -941,11 +1054,10 @@ function App() {
                       </article>
 
                       <article className="mf-block">
-                        <h4>Explanation Engine</h4>
-                        {Array.isArray(result.explanation) &&
-                        result.explanation.length > 0 ? (
+                        <h4>Why this result?</h4>
+                        {explanationList.length > 0 ? (
                           <ul className="mf-note-list">
-                            {result.explanation.map((item, index) => (
+                            {explanationList.map((item, index) => (
                               <li key={`ex-${index}`}>{item}</li>
                             ))}
                           </ul>
@@ -973,12 +1085,40 @@ function App() {
                       </article>
 
                       <article className="mf-block">
+                        <h4>Token-Level Comparison (Normalized)</h4>
+                        <div className="mf-compare-grid">
+                          <div>
+                            <span className="mf-caption">OCR Tokens</span>
+                            {renderTokenStream(ocrTokens, "ocr")}
+                          </div>
+                          <div>
+                            <span className="mf-caption">PDF Tokens</span>
+                            {renderTokenStream(pdfTokens, "pdf")}
+                          </div>
+                        </div>
+                      </article>
+
+                      <article className="mf-block">
                         <h4>Mismatch Highlights</h4>
+                        {mismatchScorePercent !== null && (
+                          <p className="mf-mismatch-score">
+                            Mismatch score: {mismatchScorePercent.toFixed(1)}%
+                          </p>
+                        )}
                         {ocrComparison?.mismatches &&
                         ocrComparison.mismatches.length > 0 ? (
                           <div className="mf-mismatch-list">
                             {ocrComparison.mismatches.map((item, index) => (
                               <div key={`mm-${index}`} className="mf-mismatch-card">
+                                <div className="mf-mismatch-meta">
+                                  <span
+                                    className={`mf-mismatch-type ${
+                                      item.type || "word_mismatch"
+                                    }`}
+                                  >
+                                    {item.type || "mismatch"}
+                                  </span>
+                                </div>
                                 <span>PDF: {item.pdf || "(empty)"}</span>
                                 <span>OCR: {item.ocr || "(empty)"}</span>
                               </div>

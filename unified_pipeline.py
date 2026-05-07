@@ -111,6 +111,39 @@ def _get_env_int(var_name: str, default: int) -> int:
         return default
 
 
+def _get_env_float(var_name: str, default: float) -> float:
+    """Read float thresholds from environment safely."""
+    try:
+        return float(os.getenv(var_name, str(default)))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _safe_float(value: Optional[float], default: float) -> float:
+    try:
+        if value is None:
+            return float(default)
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _build_hard_flags(metadata_analysis: Optional[Dict[str, Any]]) -> Dict[str, bool]:
+    if not metadata_analysis:
+        return {}
+    suspicious = bool(metadata_analysis.get("suspicious"))
+    risk_level = str(metadata_analysis.get("risk_level") or "").lower()
+    if risk_level == "high":
+        suspicious = True
+    return {
+        "metadata_suspicious": suspicious,
+    }
+
+
+OCR_MISMATCH_THRESHOLD = _get_env_float("MEDFORGE_OCR_CRITICAL_THRESHOLD", 0.65)
+OCR_MISMATCH_BOOST = _get_env_float("MEDFORGE_OCR_MISMATCH_BOOST", 0.08)
+
+
 def _run_pdf_structural_tampering_analysis(pdf_path: str) -> Dict[str, Any]:
     """
     Run PDF structural tampering analyzer with tunable thresholds.
@@ -150,6 +183,21 @@ def _run_pdf_structural_tampering_analysis(pdf_path: str) -> Dict[str, Any]:
         fallback_result["flags"] = ["tampering_analysis_error"]
         fallback_result["metadata"]["error"] = str(e)
         return fallback_result
+
+
+def _apply_ocr_mismatch_boost(
+    ocr_score: float,
+    ocr_comparison: Dict[str, Any],
+    threshold: float = OCR_MISMATCH_THRESHOLD,
+    boost: float = OCR_MISMATCH_BOOST,
+) -> float:
+    mismatch_score = _safe_float(ocr_comparison.get("mismatch_score"), 0.0)
+    adjusted_score = max(ocr_score, mismatch_score)
+    if mismatch_score >= threshold:
+        ocr_comparison["critical"] = True
+        return min(1.0, adjusted_score + boost)
+    ocr_comparison["critical"] = False
+    return adjusted_score
 
 
 def _compute_final_score(forgery_score: Optional[float], comofod_score: Optional[float],
@@ -240,7 +288,8 @@ def _process_scanned_page(image_path: str) -> Dict[str, Any]:
         "metadata": NEUTRAL_SCORE,
         "structure": NEUTRAL_SCORE,
     }
-    fusion = compute_weighted_fusion(module_scores)
+    hard_flags = _build_hard_flags(metadata_analysis)
+    fusion = compute_weighted_fusion(module_scores, hard_flags=hard_flags)
 
     return {
         "status": fusion["status"],
@@ -301,18 +350,13 @@ def _process_image(image_path: str) -> Dict[str, Any]:
         ocr_text = extract_ocr_text_from_image(image_path, config_mode="medical")
         result["ocr_text"] = ocr_text
 
-        ocr_comparison = {
-            "ocr_text": ocr_text,
-            "pdf_text": "",
-            "mismatches": [],
-            "ocr_score": NEUTRAL_SCORE,
-            "comparison_status": "not_applicable",
-            "similarity": 0.0,
-        }
+        ocr_comparison = compare_ocr_pdf_text(ocr_text, "")
+        ocr_score = _safe_float(ocr_comparison.get("ocr_score"), NEUTRAL_SCORE)
+        ocr_score = _apply_ocr_mismatch_boost(ocr_score, ocr_comparison)
 
         module_scores = {
             "image": float(image_analysis.get("image_score", NEUTRAL_SCORE)),
-            "ocr": float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE)),
+            "ocr": ocr_score,
             "metadata": NEUTRAL_SCORE,
             "structure": NEUTRAL_SCORE,
         }
@@ -323,7 +367,11 @@ def _process_image(image_path: str) -> Dict[str, Any]:
         result["final_score"] = fusion["final_score"]
         result["confidence"] = fusion["confidence"]
         result["status"] = fusion["status"]
+        result["hard_override"] = fusion.get("hard_override", False)
+        result["hard_override_reasons"] = fusion.get("hard_override_reasons", [])
         result["ocr_pdf_comparison"] = ocr_comparison
+        result["mismatches"] = ocr_comparison.get("mismatches", [])
+        result["mismatch_score"] = ocr_comparison.get("mismatch_score", 0.0)
         result["explanation"] = build_explanation(
             module_scores,
             ocr_comparison=ocr_comparison,
@@ -331,6 +379,8 @@ def _process_image(image_path: str) -> Dict[str, Any]:
             structure_flags=None,
             image_anomalies=result.get("anomalies"),
         )
+        result["explanations"] = result["explanation"]
+        result["verdict"] = result["status"]
         result["verdict_votes"] = None
         result["verdict_votes_total"] = None
 
@@ -376,7 +426,8 @@ def _process_scanned_pdf(
     ocr_text = extract_ocr_text_from_pdf(pdf_path, max_pages=1)
     pdf_text = extract_embedded_text(pdf_path)
     ocr_comparison = compare_ocr_pdf_text(ocr_text, pdf_text)
-    ocr_score = float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE))
+    ocr_score = _safe_float(ocr_comparison.get("ocr_score"), NEUTRAL_SCORE)
+    ocr_score = _apply_ocr_mismatch_boost(ocr_score, ocr_comparison)
 
     metadata_score = score_metadata(metadata_analysis or {})
     structure_score = score_structure(tampering_analysis or {})
@@ -388,16 +439,23 @@ def _process_scanned_pdf(
         "structure": structure_score,
     }
 
-    fusion = compute_weighted_fusion(module_scores)
+    hard_flags = _build_hard_flags(metadata_analysis)
+    fusion = compute_weighted_fusion(module_scores, hard_flags=hard_flags)
 
     result["module_scores"] = module_scores
     result["contribution"] = fusion["contribution"]
     result["final_score"] = fusion["final_score"]
     result["confidence"] = fusion["confidence"]
     result["status"] = fusion["status"]
+    result["hard_override"] = fusion.get("hard_override", False)
+    result["hard_override_reasons"] = fusion.get("hard_override_reasons", [])
+    result["hard_override"] = fusion.get("hard_override", False)
+    result["hard_override_reasons"] = fusion.get("hard_override_reasons", [])
     result["ocr_text"] = ocr_text
     result["pdf_text"] = pdf_text
     result["ocr_pdf_comparison"] = ocr_comparison
+    result["mismatches"] = ocr_comparison.get("mismatches", [])
+    result["mismatch_score"] = ocr_comparison.get("mismatch_score", 0.0)
     result["explanation"] = build_explanation(
         module_scores,
         ocr_comparison=ocr_comparison,
@@ -405,6 +463,8 @@ def _process_scanned_pdf(
         structure_flags=(tampering_analysis or {}).get("flags") if tampering_analysis else None,
         image_anomalies=None,
     )
+    result["explanations"] = result["explanation"]
+    result["verdict"] = result["status"]
 
     pages_flagged = 0
     for page in pages_data:
@@ -467,7 +527,8 @@ def _process_digital_pdf(
     ocr_text = extract_ocr_text_from_pdf(pdf_path, max_pages=1)
     pdf_text = extract_embedded_text(pdf_path)
     ocr_comparison = compare_ocr_pdf_text(ocr_text, pdf_text)
-    ocr_score = float(ocr_comparison.get("ocr_score", NEUTRAL_SCORE))
+    ocr_score = _safe_float(ocr_comparison.get("ocr_score"), NEUTRAL_SCORE)
+    ocr_score = _apply_ocr_mismatch_boost(ocr_score, ocr_comparison)
 
     metadata_score = score_metadata(metadata_analysis)
     structure_score = score_structure(tampering_analysis or {})
@@ -489,6 +550,8 @@ def _process_digital_pdf(
     result["ocr_text"] = ocr_text
     result["pdf_text"] = pdf_text
     result["ocr_pdf_comparison"] = ocr_comparison
+    result["mismatches"] = ocr_comparison.get("mismatches", [])
+    result["mismatch_score"] = ocr_comparison.get("mismatch_score", 0.0)
     result["explanation"] = build_explanation(
         module_scores,
         ocr_comparison=ocr_comparison,
@@ -496,6 +559,8 @@ def _process_digital_pdf(
         structure_flags=(tampering_analysis or {}).get("flags") if tampering_analysis else None,
         image_anomalies=None,
     )
+    result["explanations"] = result["explanation"]
+    result["verdict"] = result["status"]
 
     return result
 
@@ -550,8 +615,17 @@ def _process_pdf(pdf_path: str) -> Dict[str, Any]:
                 "metadata": metadata_score,
                 "structure": structure_score,
             }
-            fusion = compute_weighted_fusion(module_scores)
+            hard_flags = _build_hard_flags(metadata_analysis)
+            fusion = compute_weighted_fusion(module_scores, hard_flags=hard_flags)
             fallback_status = fusion["status"]
+
+            explanation = build_explanation(
+                module_scores,
+                ocr_comparison=None,
+                metadata_analysis=metadata_analysis,
+                structure_flags=fallback_flags,
+                image_anomalies=None,
+            )
 
             return {
                 "file_type": "pdf",
@@ -563,13 +637,13 @@ def _process_pdf(pdf_path: str) -> Dict[str, Any]:
                 "confidence": fusion["confidence"],
                 "module_scores": module_scores,
                 "contribution": fusion["contribution"],
-                "explanation": build_explanation(
-                    module_scores,
-                    ocr_comparison=None,
-                    metadata_analysis=metadata_analysis,
-                    structure_flags=fallback_flags,
-                    image_anomalies=None,
-                ),
+                "hard_override": fusion.get("hard_override", False),
+                "hard_override_reasons": fusion.get("hard_override_reasons", []),
+                "explanation": explanation,
+                "explanations": explanation,
+                "verdict": fallback_status,
+                "mismatches": [],
+                "mismatch_score": 0.0,
                 "tampering_analysis": tampering_analysis,
                 "pipeline_warning": "Primary PDF image/page pipeline failed; structural analysis returned.",
                 "message": pdf_result.get("error", "Unknown PDF processing error"),

@@ -729,6 +729,51 @@
   gap: 0.75rem;
 }
 
+.mf-token-stream {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.4rem;
+  border: 1px solid rgba(17, 41, 37, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 0.6rem;
+  min-height: 44px;
+}
+
+.mf-token {
+  border-radius: 8px;
+  border: 1px solid rgba(17, 41, 37, 0.12);
+  background: rgba(17, 41, 37, 0.05);
+  color: var(--mf-ink-800);
+  font-size: 0.76rem;
+  padding: 0.2rem 0.4rem;
+  line-height: 1.2;
+}
+
+.mf-token-numeric_mismatch {
+  background: var(--mf-alert-soft);
+  border-color: rgba(204, 78, 67, 0.35);
+  color: var(--mf-alert);
+  font-weight: 700;
+}
+
+.mf-token-word_mismatch {
+  background: rgba(232, 111, 63, 0.12);
+  border-color: rgba(232, 111, 63, 0.26);
+  color: var(--mf-ink-900);
+}
+
+.mf-token-missing_in_ocr,
+.mf-token-extra_in_ocr {
+  background: rgba(29, 151, 135, 0.12);
+  border-color: rgba(29, 151, 135, 0.3);
+  color: var(--mf-ink-900);
+}
+
+.mf-token-limit {
+  margin-top: 0.45rem;
+}
+
 .mf-mismatch-list {
   display: grid;
   gap: 0.5rem;
@@ -743,6 +788,51 @@
   gap: 0.2rem;
   font-size: 0.82rem;
   color: var(--mf-ink-700);
+}
+
+.mf-mismatch-score {
+  margin: 0 0 0.45rem;
+  font-size: 0.82rem;
+  color: var(--mf-ink-700);
+}
+
+.mf-mismatch-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.15rem;
+}
+
+.mf-mismatch-type {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(17, 41, 37, 0.15);
+  background: rgba(17, 41, 37, 0.06);
+  color: var(--mf-ink-800);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.15rem 0.5rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.mf-mismatch-type.numeric_mismatch {
+  background: var(--mf-alert-soft);
+  border-color: rgba(204, 78, 67, 0.35);
+  color: var(--mf-alert);
+}
+
+.mf-mismatch-type.word_mismatch {
+  background: rgba(232, 111, 63, 0.14);
+  border-color: rgba(232, 111, 63, 0.3);
+}
+
+.mf-mismatch-type.missing_in_ocr,
+.mf-mismatch-type.extra_in_ocr {
+  background: rgba(29, 151, 135, 0.12);
+  border-color: rgba(29, 151, 135, 0.3);
 }
 
 .mf-anomaly-grid {
